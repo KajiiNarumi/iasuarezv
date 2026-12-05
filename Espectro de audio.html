@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Espectro circular</title>
+<style>
+  :root { color-scheme: dark; --panel:#171717; --line:#303030; --muted:#aaa; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px; background:#101010; color:#eee; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1240px; margin:auto; }
+  h1 { margin:0 0 18px; font-size:20px; font-weight:600; }
+  .layout { display:grid; grid-template-columns:minmax(0,1fr) 290px; gap:20px; align-items:start; }
+  .preview-wrap { min-width:0; }
+  canvas { display:block; width:100%; height:auto; background:#000; border:1px solid #333; }
+  .controls { padding:16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  .controls h2 { margin:0 0 14px; font-size:15px; font-weight:600; }
+  label { display:block; margin:13px 0 5px; color:#ddd; }
+  input[type="text"], input[type="number"], select {
+    width:100%; padding:9px 10px; color:#eee; background:#090909; border:1px solid #444; border-radius:6px;
+  }
+  input[type="color"] { width:100%; height:38px; padding:3px; background:#090909; border:1px solid #444; border-radius:6px; }
+  input[type="file"] { width:100%; color:#bbb; font-size:12px; }
+  .buttons { display:flex; gap:8px; margin-top:16px; flex-wrap:wrap; }
+  button { flex:1; min-width:110px; padding:10px 12px; border:1px solid #555; border-radius:6px; color:#fff; background:#292929; cursor:pointer; }
+  button.primary { background:#eee; color:#111; border-color:#eee; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .hint { margin:13px 0 0; color:var(--muted); font-size:12px; }
+  .status { min-height:18px; margin-top:10px; color:#bbb; font-size:12px; }
+  @media (max-width:800px) { body { padding:14px; } .layout { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Espectro de audio circular</h1>
+  <div class="layout">
+    <section class="preview-wrap">
+      <canvas id="visual" width="1920" height="1080" aria-label="Vista previa del espectro circular"></canvas>
+    </section>
+    <aside class="controls">
+      <h2>Configuración</h2>
+      <label for="lineColor">Color del espectro</label>
+      <input id="lineColor" type="color" value="#ffffff">
+
+      <label for="titleText">Título</label>
+      <input id="titleText" type="text" value="TU TÍTULO" maxlength="100">
+
+      <label for="fontFamily">Tipografía</label>
+      <select id="fontFamily">
+        <option value="sans-serif">Sans serif</option>
+        <option value="serif">Serif</option>
+      </select>
+
+      <label for="fontSize">Tamaño del título (px)</label>
+      <input id="fontSize" type="number" min="12" max="180" value="54">
+
+      <label for="titlePosition">Posición del título</label>
+      <select id="titlePosition">
+        <option value="top">Top (arriba)</option>
+        <option value="bottom">Bottom (abajo)</option>
+      </select>
+
+      <label for="lineScale">Tamaño / sensibilidad de las líneas</label>
+      <input id="lineScale" type="range" min="1" max="6" step="0.25" value="3">
+      <div class="hint">Aumenta la longitud de las líneas para que también se aprecien voces suaves o pausadas.</div>
+
+      <label for="imageFile">Imagen central</label>
+      <input id="imageFile" type="file" accept="image/*">
+
+      <div class="buttons">
+        <button id="startMic" class="primary">Activar micrófono</button>
+        <button id="stopMic" disabled>Detener</button>
+      </div>
+      <div class="buttons">
+        <button id="savePng">Guardar PNG</button>
+      </div>
+      <p class="hint">Lienzo 1920 × 1080 (16:9). El audio se procesa en el navegador y no se envía a ningún servidor.</p>
+      <div id="status" class="status">Micrófono apagado.</div>
+    </aside>
+  </div>
+</main>
+
+<script>
+(() => {
+  const canvas = document.getElementById('visual');
+  const ctx = canvas.getContext('2d');
+  const colorInput = document.getElementById('lineColor');
+  const titleInput = document.getElementById('titleText');
+  const fontInput = document.getElementById('fontFamily');
+  const sizeInput = document.getElementById('fontSize');
+  const positionInput = document.getElementById('titlePosition');
+  const lineScaleInput = document.getElementById('lineScale');
+  const imageInput = document.getElementById('imageFile');
+  const startButton = document.getElementById('startMic');
+  const stopButton = document.getElementById('stopMic');
+  const saveButton = document.getElementById('savePng');
+  const status = document.getElementById('status');
+
+  let audioContext = null;
+  let analyser = null;
+  let source = null;
+  let stream = null;
+  let animationId = null;
+  let audioData = null;
+  let centerImage = null;
+
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const imageRadius = 220;
+  const innerRadius = 260;
+  const outerRadius = 405;
+  const barCount = 240;
+
+  function drawCoverImage(img, x, y, diameter) {
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    const scale = Math.max(diameter / iw, diameter / ih);
+    const sw = diameter / scale, sh = diameter / scale;
+    const sx = (iw - sw) / 2, sy = (ih - sh) / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, diameter / 2, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(img, sx, sy, sw, sh, x - diameter/2, y - diameter/2, diameter, diameter);
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    // Aro sutil que define el área de la imagen.
+    ctx.beginPath();
+    ctx.arc(cx, cy, imageRadius + 2, 0, Math.PI * 2);
+    ctx.strokeStyle = '#242424';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Barras radiales: el nivel del micrófono modifica su longitud.
+    const color = colorInput.value;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < barCount; i++) {
+      const angle = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+      let level = 0.025;
+      if (audioData && analyser && audioContext) {
+        // Distribución logarítmica: da más espacio a las frecuencias importantes de la voz.
+        const minFreq = 120;
+        const maxFreq = 5000;
+        const ratio = i / (barCount - 1);
+        const frequency = minFreq * Math.pow(maxFreq / minFreq, ratio);
+        const binHz = audioContext.sampleRate / analyser.fftSize;
+        const index = Math.max(0, Math.min(audioData.length - 1, Math.round(frequency / binHz)));
+        const db = analyser.minDecibels + (audioData[index] / 255) *
+                   (analyser.maxDecibels - analyser.minDecibels);
+
+        // Umbral visual: ignora el ruido de fondo muy débil, conservando la voz.
+        const noiseFloor = -62;
+        level = Math.max(0, Math.min(1, (db - noiseFloor) /
+                    (analyser.maxDecibels - noiseFloor)));
+      }
+      const boost = audioData ? Math.pow(level, 1.2) : 0;
+      const lineScale = Number(lineScaleInput.value) || 3;
+      // Las señales bajo el umbral no alargan las líneas.
+      const length = 8 + boost * 135 * lineScale;
+      const r1 = innerRadius;
+      const r2 = Math.min(outerRadius, r1 + length);
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * r1, cy + Math.sin(angle) * r1);
+      ctx.lineTo(cx + Math.cos(angle) * r2, cy + Math.sin(angle) * r2);
+      ctx.stroke();
+    }
+
+    if (centerImage) {
+      drawCoverImage(centerImage, cx, cy, imageRadius * 2);
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, imageRadius, 0, Math.PI * 2);
+      ctx.fillStyle = '#111';
+      ctx.fill();
+      ctx.strokeStyle = '#444';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#777';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '28px sans-serif';
+      ctx.fillText('IMAGEN', cx, cy);
+    }
+
+    // El título se coloca en la parte superior o inferior, nunca sobre la imagen.
+    const title = titleInput.value.trim();
+    const px = Math.max(12, Math.min(180, Number(sizeInput.value) || 54));
+    const titleY = positionInput.value === 'bottom' ? H - 75 : 75;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 ${px}px ${fontInput.value}`;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(4, px * 0.13);
+    ctx.strokeStyle = 'rgba(0,0,0,.88)';
+    ctx.fillStyle = color;
+    if (title) {
+      ctx.strokeText(title, cx, titleY);
+      ctx.fillText(title, cx, titleY);
+    }
+    ctx.restore();
+
+    animationId = requestAnimationFrame(draw);
+  }
+
+  async function startMicrophone() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      status.textContent = 'Este navegador no permite acceder al micrófono desde este origen. Prueba abriendo el archivo en localhost.';
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: false
+      } });
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.minDecibels = -90;
+      analyser.maxDecibels = -25;
+      analyser.smoothingTimeConstant = 0.86;
+      audioData = new Uint8Array(analyser.frequencyBinCount);
+      source = audioContext.createMediaStreamSource(stream);
+      source.connect(analyser);
+      startButton.disabled = true;
+      stopButton.disabled = false;
+      status.textContent = 'Micrófono activo.';
+    } catch (error) {
+      status.textContent = error.name === 'NotAllowedError'
+        ? 'Permiso de micrófono denegado. Autoriza el acceso en el navegador.'
+        : 'No se pudo iniciar el micrófono: ' + error.message;
+    }
+  }
+
+  async function stopMicrophone() {
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    if (audioContext) await audioContext.close();
+    stream = null; audioContext = null; analyser = null; source = null; audioData = null;
+    startButton.disabled = false;
+    stopButton.disabled = true;
+    status.textContent = 'Micrófono apagado.';
+  }
+
+  startButton.addEventListener('click', startMicrophone);
+  stopButton.addEventListener('click', stopMicrophone);
+  imageInput.addEventListener('change', () => {
+    const file = imageInput.files && imageInput.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { centerImage = img; URL.revokeObjectURL(url); };
+    img.onerror = () => { status.textContent = 'No se pudo cargar esa imagen.'; URL.revokeObjectURL(url); };
+    img.src = url;
+  });
+  saveButton.addEventListener('click', () => {
+    const link = document.createElement('a');
+    link.download = 'espectro-circular-1920x1080.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+
+  function renderFrame() {
+    if (analyser && audioData) analyser.getByteFrequencyData(audioData);
+  }
+  function loop() {
+    renderFrame();
+    // draw() solicita el siguiente cuadro y actualiza el canvas.
+  }
+
+  // Actualiza el análisis antes de cada dibujo.
+  const originalDraw = draw;
+  function frame() {
+    if (analyser && audioData) analyser.getByteFrequencyData(audioData);
+    originalDraw();
+  }
+  // Sustituye el primer ciclo para mantener la lectura del micrófono en tiempo real.
+  draw = frame;
+  draw();
+})();
+</script>
+</body>
+</html>
