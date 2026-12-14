@@ -212,10 +212,14 @@ Escribe tu historia - Editor de Texto © 2024 I. Antoine Suárez V. Todos los de
             actualizarContador();
         });
 
+        // Guarda el texto para recuperarlo al recargar la página
+        function guardarContenido() {
+            localStorage.setItem('contenidoMarkdown', editor.value);
+        }
+
         editor.addEventListener('input', () => {
-            const texto = editor.value;
             actualizarContador();
-            localStorage.setItem('contenidoMarkdown', texto);
+            guardarContenido();
         });
 
         function insertarFormato(inicio, fin) {
@@ -227,6 +231,7 @@ Escribe tu historia - Editor de Texto © 2024 I. Antoine Suárez V. Todos los de
             editor.value = nuevoTexto;
             editor.setSelectionRange(seleccion + inicio.length, finSeleccion + inicio.length);
             actualizarContador();
+            guardarContenido();
         }
 
         function copiarTodo() {
@@ -238,6 +243,7 @@ Escribe tu historia - Editor de Texto © 2024 I. Antoine Suárez V. Todos los de
             navigator.clipboard.readText().then(texto => {
                 editor.value += texto;
                 actualizarContador();
+                guardarContenido();
             });
         }
 
@@ -245,6 +251,7 @@ Escribe tu historia - Editor de Texto © 2024 I. Antoine Suárez V. Todos los de
             if (confirm('¿Estás seguro de que quieres borrar todo el contenido?')) {
                 editor.value = '';
                 actualizarContador();
+                guardarContenido();
             }
         }
 
